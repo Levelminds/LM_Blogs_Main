@@ -13,96 +13,117 @@ class BlogMediaUrlTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_thumbnail_url_uses_public_storage_path(): void
+    private const MEDIA_PREFIX = 'testing/blog-media';
+
+    protected function setUp(): void
     {
-        Storage::fake('public');
+        parent::setUp();
 
-        Storage::disk('public')->put('thumbnails/example.jpg', 'test-image');
-
-        $blog = Blog::create([
-            'title' => 'Media URL Test',
-            'slug' => 'media-url-test-'.uniqid(),
-            'content' => '<p>Test content</p>',
-            'thumbnail' => 'thumbnails/example.jpg',
-            'published_at' => now(),
-            'media_type' => 'article',
-        ]);
-
-        $this->assertSame(
-            route('storage.proxy', ['path' => 'thumbnails/example.jpg']),
-            $blog->thumbnail_url
-        );
+        $this->cleanupTestMedia();
     }
 
-    public function test_thumbnail_url_corrects_missing_storage_prefix_from_public_disk(): void
+    protected function tearDown(): void
     {
-        config(['filesystems.disks.public.url' => '']);
+        $this->cleanupTestMedia();
 
-        Storage::fake('public');
-
-        Storage::disk('public')->put('thumbnails/missing-prefix.jpg', 'test-image');
-
-        $blog = Blog::create([
-            'title' => 'Missing Prefix',
-            'slug' => 'missing-prefix-'.uniqid(),
-            'content' => '<p>Test content</p>',
-            'thumbnail' => 'thumbnails/missing-prefix.jpg',
-            'published_at' => now(),
-            'media_type' => 'article',
-        ]);
-
-        $this->assertSame(
-            route('storage.proxy', ['path' => 'thumbnails/missing-prefix.jpg']),
-            $blog->thumbnail_url
-        );
+        parent::tearDown();
     }
 
-    public function test_video_stream_url_uses_public_storage_path_for_local_files(): void
+    public function test_local_public_media_returns_asset_urls(): void
     {
-        Storage::fake('public');
+        $thumbnail = self::MEDIA_PREFIX.'/thumbnails/local.jpg';
+        $ogImage = self::MEDIA_PREFIX.'/og/local-og.jpg';
+        $video = self::MEDIA_PREFIX.'/videos/local.mp4';
 
-        Storage::disk('public')->put('videos/example.mp4', 'test-video');
+        $this->createFileOnPublicDisk($thumbnail, 'thumbnail-content', true);
+        $this->createFileOnPublicDisk($ogImage, 'og-content', true);
+        $this->createFileOnPublicDisk($video, 'video-content', true);
 
         $blog = Blog::create([
-            'title' => 'Video URL Test',
-            'slug' => 'video-url-test-'.uniqid(),
-            'content' => '<p>Video content</p>',
-            'video_path' => 'videos/example.mp4',
+            'title' => 'Local Asset Blog',
+            'slug' => 'local-asset-blog-'.uniqid(),
+            'content' => '<p>Local asset content</p>',
+            'thumbnail' => $thumbnail,
+            'og_image' => 'storage/app/public/'.$ogImage,
+            'video_path' => 'public/'.$video,
             'media_type' => 'video',
             'published_at' => now(),
         ]);
 
-        $this->assertSame(
-            route('storage.proxy', ['path' => 'videos/example.mp4']),
-            $blog->video_stream_url
+        $expectedThumbnail = asset('storage/'.$thumbnail);
+        $expectedOgImage = asset('storage/'.$ogImage);
+        $expectedVideo = asset('storage/'.$video);
+
+        $this->assertSame($expectedThumbnail, $blog->thumbnail_url);
+        $this->assertSame($expectedOgImage, $blog->og_image_url);
+        $this->assertSame($expectedVideo, $blog->video_stream_url);
+
+        $markup = Blade::render(
+            '<img src="{{ $blog->thumbnail_url }}" alt="thumb">'.
+            '<meta property="og:image" content="{{ $blog->og_image_url }}">'.
+            '<video src="{{ $blog->video_stream_url }}"></video>',
+            ['blog' => $blog]
         );
+
+        $this->assertStringContainsString('src="'.$expectedThumbnail.'"', $markup);
+        $this->assertStringContainsString('content="'.$expectedOgImage.'"', $markup);
+        $this->assertStringContainsString('src="'.$expectedVideo.'"', $markup);
     }
 
-    public function test_blade_renders_normalized_thumbnail_url(): void
+    public function test_proxy_urls_are_used_when_public_assets_are_missing(): void
     {
-        Storage::fake('public');
+        $thumbnail = self::MEDIA_PREFIX.'/thumbnails/proxy.jpg';
+        $ogImage = self::MEDIA_PREFIX.'/og/proxy.jpg';
+        $video = self::MEDIA_PREFIX.'/videos/proxy.mp4';
 
-        Storage::disk('public')->put('thumbnails/rendered.jpg', 'test-image');
+        $this->createFileOnPublicDisk($thumbnail, 'proxy-thumb', false);
+        $this->createFileOnPublicDisk($ogImage, 'proxy-og', false);
+        $this->createFileOnPublicDisk($video, 'proxy-video', false);
 
         $blog = Blog::create([
-            'title' => 'Blade Render Test',
-            'slug' => 'blade-render-test-'.uniqid(),
-            'content' => '<p>Render content</p>',
-            'thumbnail' => 'thumbnails/rendered.jpg',
+            'title' => 'Proxy Blog',
+            'slug' => 'proxy-blog-'.uniqid(),
+            'content' => '<p>Proxy content</p>',
+            'thumbnail' => $thumbnail,
+            'og_image' => $ogImage,
+            'video_path' => $video,
+            'media_type' => 'video',
             'published_at' => now(),
-            'media_type' => 'article',
         ]);
 
-        File::deleteDirectory(public_path('thumbnails'));
+        $expectedThumbnail = $this->expectedProxyUrl($thumbnail);
+        $expectedOgImage = $this->expectedProxyUrl($ogImage);
+        $expectedVideo = $this->expectedProxyUrl($video);
 
-        $markup = Blade::render('<img src="{{ $blog->thumbnail_url }}">', [
-            'blog' => $blog,
-        ]);
+        $this->assertSame($expectedThumbnail, $blog->thumbnail_url);
+        $this->assertSame($expectedOgImage, $blog->og_image_url);
+        $this->assertSame($expectedVideo, $blog->video_stream_url);
 
-        $this->assertStringContainsString(
-            'src="'.route('storage.proxy', ['path' => 'thumbnails/rendered.jpg']).'"',
-            $markup
+        $markup = Blade::render(
+            '<img src="{{ $blog->thumbnail_url }}">'.
+            '<meta property="og:image" content="{{ $blog->og_image_url }}">'.
+            '<video src="{{ $blog->video_stream_url }}"></video>',
+            ['blog' => $blog]
         );
+
+        $this->assertStringContainsString('src="'.$expectedThumbnail.'"', $markup);
+        $this->assertStringContainsString('content="'.$expectedOgImage.'"', $markup);
+        $this->assertStringContainsString('src="'.$expectedVideo.'"', $markup);
+    }
+
+    public function test_storage_proxy_streams_public_disk_files_with_headers(): void
+    {
+        $video = self::MEDIA_PREFIX.'/videos/stream.mp4';
+
+        $this->createFileOnPublicDisk($video, 'stream-payload', false);
+
+        $response = $this->get('/storage/'.$video);
+
+        $response->assertOk();
+        $response->assertHeader('Content-Type');
+        $response->assertHeader('Content-Disposition', 'inline; filename="stream.mp4"');
+        $response->assertHeader('Cache-Control', 'public, max-age=31536000');
+        $this->assertSame('stream-payload', $response->streamedContent());
     }
 
     public function test_external_thumbnail_url_is_returned_unchanged(): void
@@ -117,42 +138,32 @@ class BlogMediaUrlTest extends TestCase
         $this->assertSame('https://cdn.example.com/image.png', $blog->thumbnail_url);
     }
 
-    public function test_public_disk_external_url_prefers_current_host(): void
+    private function cleanupTestMedia(): void
     {
-        $originalDiskUrl = config('filesystems.disks.public.url');
+        File::deleteDirectory(storage_path('app/public/'.self::MEDIA_PREFIX));
+        File::deleteDirectory(public_path('storage/'.self::MEDIA_PREFIX));
+    }
 
-        config(['filesystems.disks.public.url' => 'https://cdn.example.com/storage']);
+    private function createFileOnPublicDisk(string $path, string $contents, bool $exposeToPublic): void
+    {
+        Storage::disk('public')->put($path, $contents);
 
-        Storage::fake('public');
+        if (! $exposeToPublic) {
+            File::delete(public_path('storage/'.$path));
 
-        Storage::disk('public')->put('thumbnails/regression.jpg', 'regression-image');
-        Storage::disk('public')->put('videos/regression.mp4', 'regression-video');
+            return;
+        }
 
-        $blog = Blog::create([
-            'title' => 'Regression Host Preference',
-            'slug' => 'regression-host-preference-'.uniqid(),
-            'content' => '<p>Regression</p>',
-            'thumbnail' => 'thumbnails/regression.jpg',
-            'video_path' => 'videos/regression.mp4',
-            'media_type' => 'video',
-            'published_at' => now(),
-        ]);
+        $publicPath = public_path('storage/'.$path);
+        File::ensureDirectoryExists(dirname($publicPath));
+        File::put($publicPath, $contents);
+    }
 
-        $expectedThumbnailUrl = route('storage.proxy', ['path' => 'thumbnails/regression.jpg']);
-        $expectedVideoUrl = route('storage.proxy', ['path' => 'videos/regression.mp4']);
+    private function expectedProxyUrl(string $path): string
+    {
+        $segments = array_map('rawurlencode', array_filter(explode('/', $path), static fn ($segment) => $segment !== ''));
+        $encoded = implode('/', $segments);
 
-        $this->assertSame($expectedThumbnailUrl, $blog->thumbnail_url);
-        $this->assertSame($expectedVideoUrl, $blog->video_stream_url);
-
-        $markup = Blade::render(
-            '<img src="{{ $blog->thumbnail_url }}"><video src="{{ $blog->video_stream_url }}"></video>',
-            ['blog' => $blog]
-        );
-
-        $this->assertStringContainsString('src="'.$expectedThumbnailUrl.'"', $markup);
-        $this->assertStringContainsString('src="'.$expectedVideoUrl.'"', $markup);
-        $this->assertStringNotContainsString('https://cdn.example.com', $markup);
-
-        config(['filesystems.disks.public.url' => $originalDiskUrl]);
+        return url('/storage/'.$encoded);
     }
 }
