@@ -36,16 +36,31 @@ class StorageProxyController extends Controller
         }
 
         $mimeType = $disk->mimeType($normalizedPath) ?: 'application/octet-stream';
+        $contentLength = $this->safeDiskCall(fn () => $disk->size($normalizedPath));
+        $lastModified = $this->safeDiskCall(fn () => $disk->lastModified($normalizedPath));
+
+        $headers = [
+            'Content-Type' => $mimeType,
+            'Content-Disposition' => 'inline; filename="'.basename($normalizedPath).'"',
+        ];
+
+        if (is_int($contentLength)) {
+            $headers['Content-Length'] = (string) $contentLength;
+        }
+
+        if (is_int($lastModified)) {
+            $headers['Last-Modified'] = gmdate('D, d M Y H:i:s', $lastModified).' GMT';
+        }
+
+        $headers['Cache-Control'] = 'public, max-age=31536000';
 
         return Response::stream(function () use ($stream) {
             fpassthru($stream);
+
             if (is_resource($stream)) {
                 fclose($stream);
             }
-        }, 200, [
-            'Content-Type' => $mimeType,
-            'Content-Length' => $disk->size($normalizedPath),
-        ]);
+        }, 200, $headers);
     }
 
     private function isInvalidPath(string $path): bool
@@ -59,5 +74,16 @@ class StorageProxyController extends Controller
         }
 
         return str_contains($path, "\0");
+    }
+
+    private function safeDiskCall(callable $callback): ?int
+    {
+        try {
+            $result = $callback();
+
+            return is_numeric($result) ? (int) $result : null;
+        } catch (\Throwable $exception) {
+            return null;
+        }
     }
 }

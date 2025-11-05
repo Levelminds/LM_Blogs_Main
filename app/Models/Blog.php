@@ -146,69 +146,122 @@ class Blog extends Model
             return $value;
         }
 
-        $stripPrefixes = static function (string $path, array $prefixes): string {
-            do {
-                $originalPath = $path;
+        $normalizedOriginalPath = $this->normalizeRelativePath($value);
 
-                foreach ($prefixes as $prefix) {
-                    if (Str::startsWith($path, $prefix)) {
-                        $path = substr($path, strlen($prefix));
-                    }
-                }
-            } while ($path !== $originalPath);
-
-            return $path;
-        };
-
-        $trimmedPath = ltrim(str_replace('\\', '/', $value), '/');
-
-        $normalizedPath = ltrim($stripPrefixes($trimmedPath, ['public/', 'app/public/']), '/');
-
-        if ($normalizedPath !== '' && File::exists(public_path($normalizedPath))) {
-            return asset($normalizedPath);
+        if ($normalizedOriginalPath === '') {
+            return $fallback;
         }
 
-        $storagePath = ltrim($stripPrefixes($trimmedPath, ['storage/', 'public/', 'app/public/']), '/');
+        if (File::exists(public_path($normalizedOriginalPath))) {
+            return asset($normalizedOriginalPath);
+        }
+
+        $storagePath = $this->stripPublicStoragePrefixes($normalizedOriginalPath);
 
         if ($storagePath === '') {
             return $fallback;
         }
 
+        $publicDiskPath = 'storage/'.$storagePath;
+
+        if (File::exists(public_path($publicDiskPath))) {
+            return asset($publicDiskPath);
+        }
+
         $disk = Storage::disk('public');
 
-        $diskHasFile = false;
-
-        try {
-            $diskHasFile = $disk->exists($storagePath);
-        } catch (\Throwable $exception) {
-            $diskHasFile = false;
-        }
-
-        if ($diskHasFile) {
+        if ($this->diskHasFile($disk, $storagePath)) {
             if (Route::has('storage.proxy')) {
-                return route('storage.proxy', ['path' => $storagePath]);
+                return $this->buildStorageProxyUrl($storagePath);
+            }
+
+            $diskUrl = $this->normalizeDiskUrl($this->getDiskUrl($disk, $storagePath));
+
+            if ($diskUrl) {
+                return $diskUrl;
             }
         }
 
-        try {
-            $url = $disk->url($storagePath);
-        } catch (\Throwable $exception) {
-            $url = null;
-        }
-
-        if ($url) {
-            $url = str_replace('\\', '/', $url);
-        }
-
-        if ($url) {
-            if (Str::startsWith($url, ['http://', 'https://', '//'])) {
-                return $url;
-            }
-
-            return url('/'.ltrim($url, '/'));
+        if (Str::startsWith($normalizedOriginalPath, 'storage/')) {
+            return asset($normalizedOriginalPath);
         }
 
         return $fallback;
+    }
+
+    protected function normalizeRelativePath(string $path): string
+    {
+        $normalized = str_replace('\\', '/', $path);
+        $normalized = preg_replace('#/{2,}#', '/', $normalized) ?: '';
+        $normalized = ltrim($normalized, '/');
+
+        return $normalized;
+    }
+
+    protected function stripPublicStoragePrefixes(string $path): string
+    {
+        $prefixes = [
+            'storage/app/public/',
+            'app/public/',
+            'public/',
+            'storage/',
+        ];
+
+        $stripped = $path;
+
+        do {
+            $original = $stripped;
+
+            foreach ($prefixes as $prefix) {
+                if (Str::startsWith($stripped, $prefix)) {
+                    $stripped = substr($stripped, strlen($prefix));
+                    $stripped = ltrim($stripped, '/');
+                }
+            }
+        } while ($stripped !== $original);
+
+        return $stripped;
+    }
+
+    protected function diskHasFile($disk, string $path): bool
+    {
+        try {
+            return $disk->exists($path);
+        } catch (\Throwable $exception) {
+            return false;
+        }
+    }
+
+    protected function getDiskUrl($disk, string $path): ?string
+    {
+        try {
+            return $disk->url($path);
+        } catch (\Throwable $exception) {
+            return null;
+        }
+    }
+
+    protected function normalizeDiskUrl(?string $url): ?string
+    {
+        if (! $url) {
+            return null;
+        }
+
+        $url = str_replace('\\', '/', $url);
+
+        if (Str::startsWith($url, ['http://', 'https://', '//'])) {
+            return $url;
+        }
+
+        return url('/'.ltrim($url, '/'));
+    }
+
+    protected function buildStorageProxyUrl(string $storagePath): string
+    {
+        $segments = array_map('rawurlencode', array_filter(explode('/', $storagePath), static fn ($segment) => $segment !== ''));
+        $encodedPath = implode('/', $segments);
+
+        return url('/storage/'.ltrim($encodedPath, '/'));
     }
 
     protected function isStreamableFileUrl(string $url): bool
